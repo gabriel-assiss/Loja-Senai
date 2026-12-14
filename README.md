@@ -58,6 +58,24 @@ SET role = 'VENDEDOR'
 WHERE email = 'vendedor@loja.com';
 ```
 
+### Criação da conta inicial de administrador
+
+No início da aplicação, `AdminInitializer` pode criar automaticamente uma conta com papel `VENDEDOR` (papel administrativo disponível no modelo atual). Configure as duas variáveis de ambiente antes de iniciar:
+
+```powershell
+$env:APP_ADMIN_EMAIL = "admin@loja.com"
+$env:APP_ADMIN_PASSWORD = "uma-senha-forte-e-secreta"
+```
+
+No Linux/macOS:
+
+```bash
+export APP_ADMIN_EMAIL="admin@loja.com"
+export APP_ADMIN_PASSWORD="uma-senha-forte-e-secreta"
+```
+
+As variáveis são opcionais em conjunto: se ambas estiverem ausentes, nenhuma conta inicial será criada; se apenas uma estiver configurada, a aplicação falha ao iniciar para evitar uma configuração incompleta. Se já existir usuário com esse e-mail, o inicializador não altera a conta nem a senha. A senha nova é armazenada com BCrypt. Mantenha as credenciais fora do código e do controle de versão.
+
 | Ação | CLIENTE | VENDEDOR |
 |---|---:|---:|
 | Consultar categorias | Sim | Sim |
@@ -368,3 +386,125 @@ CORS aceita requisições de qualquer origem, método e cabeçalho. Credenciais 
 - Categorias e produtos são gerenciados por vendedores; categorias vinculadas a produtos e produtos usados em encomendas não podem ser excluídos.
 - Encomendas são isoladas pelo cliente dono, exceto para vendedores, que podem consultar e excluir qualquer encomenda.
 - O endpoint de cadastro público não cria vendedores; a role deve ser atribuída por um operador autorizado.
+
+## Configuração detalhada
+
+### Banco de dados
+
+O perfil padrão usa MySQL em `localhost:3306`, banco `lojinha` e usuário `root`. Esses valores estão em `src/main/resources/application.properties`. A senha é lida da variável `SENHA_SQL`; portanto, não é necessário gravar credenciais no arquivo de configuração.
+
+O Hibernate está configurado com `spring.jpa.hibernate.ddl-auto=update`: ao iniciar, ele cria ou ajusta as tabelas conforme as entidades. Essa opção facilita o desenvolvimento, mas não substitui migrações versionadas para ambientes de produção. Faça backup dos dados antes de alterações de esquema.
+
+Além da senha do banco, configure `JWT_SECRET` com pelo menos 32 bytes. O token é assinado com essa chave e sua validade padrão é de 86.400.000 ms (24 horas). Perder ou trocar a chave invalida os tokens já emitidos. Em produção, guarde ambos os segredos em um gerenciador de segredos e não em arquivos versionados.
+
+Para iniciar o MySQL em outra máquina ou porta, altere `spring.datasource.url` no arquivo de propriedades ou forneça uma configuração externa do Spring. O formato usado é `jdbc:mysql://HOST:PORTA/BANCO`.
+
+### Perfis de execução e testes
+
+A aplicação normal usa MySQL. Os testes automatizados usam H2 em memória, configurado em `src/test/resources/application.properties` e `src/main/resources/application-test.properties`, então não precisam do banco MySQL.
+
+Comandos úteis (PowerShell):
+
+```powershell
+# Iniciar a API
+$env:SENHA_SQL = "sua-senha-do-mysql"
+$env:JWT_SECRET = "uma-chave-secreta-com-pelo-menos-32-caracteres"
+.\mvnw.cmd spring-boot:run
+
+# Executar a suíte de testes
+.\mvnw.cmd test
+
+# Gerar o JAR
+.\mvnw.cmd clean package
+```
+
+No Linux/macOS, use `export` para definir as variáveis e `./mvnw` no lugar de `mvnw.cmd`.
+
+## Organização do código
+
+O código principal fica em `src/main/java/encomenda/projeto` e segue estas responsabilidades:
+
+| Pacote | Responsabilidade |
+|---|---|
+| `controller` | Recebe as requisições HTTP, valida os corpos e encaminha para os serviços. |
+| `service` | Aplica regras de negócio, verifica permissões sobre os dados e coordena persistência. |
+| `repository` | Acessa o banco com Spring Data JPA. |
+| `entity` | Representa as tabelas e os estados possíveis do domínio. |
+| `dto` | Define os campos aceitos nas requisições e expostos nas respostas. |
+| `security` | Configura autenticação stateless, filtro JWT, assinatura e CORS. |
+| `exception` | Converte erros de validação e negócio em respostas HTTP. |
+
+As senhas são armazenadas com BCrypt. O cadastro público fixa o papel `CLIENTE`, mesmo se o JSON incluir um campo `role`. O filtro JWT autentica as rotas protegidas pelo cabeçalho `Authorization`.
+
+## Validações e regras dos dados
+
+- Campos de texto obrigatórios (`nome`, `descricao`, `email` e `senha`) não podem ser vazios ou conter apenas espaços. O e-mail também precisa ter formato válido.
+- A senha não possui, atualmente, regra mínima de tamanho além de não estar vazia.
+- `statusProduto` aceita `ATIVO` ou `INATIVO`; `idCategoria` precisa apontar para uma categoria existente.
+- Cada item de encomenda contém um `idProduto` obrigatório. A lista `itensEncomenda` deve ter pelo menos um elemento.
+- A descrição da encomenda não define preço ou quantidade. Cada ocorrência de um produto na lista cria um item, e a resposta inclui o nome do produto registrado no momento do pedido.
+- Categorias não podem ser apagadas enquanto houver produtos associados. Produtos não podem ser apagados quando já aparecem em encomendas.
+- Ao marcar a encomenda como `PRONTA_PARA_BUSCAR`, `dataEntrega` recebe a hora atual. Repetir essa atualização define novamente a data.
+
+## Fluxo de chamadas com cURL
+
+Os exemplos abaixo assumem que a API está rodando localmente. Primeiro, cadastre um cliente e guarde o token retornado:
+
+```bash
+curl -X POST http://localhost:8080/auth/cadastro \
+  -H 'Content-Type: application/json' \
+  -d '{"nome":"Ana Silva","email":"ana@example.com","senha":"minha-senha"}'
+```
+
+Para as rotas protegidas, copie o valor de `token` e envie-o como `Bearer`. Criar categorias e produtos requer uma conta com papel `VENDEDOR`, promovida por um operador autorizado no banco, conforme a seção de autenticação.
+
+```bash
+curl http://localhost:8080/categorias \
+  -H 'Authorization: Bearer SEU_TOKEN_JWT'
+
+curl -X POST http://localhost:8080/encomendas \
+  -H 'Authorization: Bearer SEU_TOKEN_JWT' \
+  -H 'Content-Type: application/json' \
+  -d '{"descricao":"Pedido para retirada","itensEncomenda":[{"idProduto":10},{"idProduto":11}]}'
+
+curl http://localhost:8080/encomendas/25 \
+  -H 'Authorization: Bearer SEU_TOKEN_JWT'
+```
+
+Para alterar o status, use o token de vendedor. O parâmetro `status` deve corresponder exatamente a um dos valores do enum:
+
+```bash
+curl -X PATCH 'http://localhost:8080/encomendas/25/status?status=PRONTA_PARA_BUSCAR' \
+  -H 'Authorization: Bearer TOKEN_DE_VENDEDOR'
+```
+
+No PowerShell, `curl` pode ser um alias do cmdlet `Invoke-WebRequest`. Para usar os exemplos acima sem adaptação, execute `curl.exe` explicitamente.
+
+## Respostas HTTP
+
+Além dos erros descritos na tabela anterior, considere estes comportamentos:
+
+- Respostas de criação, consulta e atualização usam o DTO correspondente. Atualmente, os métodos de criação retornam `200 OK`, não `201 Created`.
+- Exclusões bem-sucedidas retornam `200 OK` sem corpo.
+- Erros gerados pelo tratamento global incluem `mensagem` e `data`. A data é local no formato ISO e não contém fuso horário.
+- Erros de autorização por papel podem ser gerados pelo Spring Security; rotas que verificam o dono do recurso retornam `403` com a mensagem de negócio.
+- Um token expirado ou malformado deve ser substituído por um novo token obtido no login.
+
+## Estrutura de diretórios
+
+```text
+src/
+├── main/
+│   ├── java/encomenda/projeto/
+│   │   ├── controller/  # Endpoints REST
+│   │   ├── dto/         # Contratos JSON
+│   │   ├── entity/      # Entidades e enums
+│   │   ├── exception/   # Tratamento uniforme de erros
+│   │   ├── repository/  # Repositórios JPA
+│   │   ├── security/    # JWT, filtros e configuração de segurança
+│   │   └── service/     # Regras de negócio
+│   └── resources/       # Configuração do perfil principal
+└── test/
+    ├── java/            # Testes de serviço e integração
+    └── resources/       # Configuração H2 para testes
+```
