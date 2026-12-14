@@ -22,8 +22,8 @@ public class AdminInitializer implements ApplicationRunner {
 
   @Override
   public void run(ApplicationArguments args) {
-    String email = "admail@gmail.com";
-    String senha = "12345";
+    String email = environment.getProperty("ADMIN_EMAIL");
+    String senha = environment.getProperty("ADMIN_PASSWORD");
 
     if (!StringUtils.hasText(email) && !StringUtils.hasText(senha)) {
       return;
